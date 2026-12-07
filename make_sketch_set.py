@@ -389,11 +389,13 @@ def global_fn(code, strength):
     if code == "G3":
         return lambda p: g.shear_y(p, strength)
     if code == "N1":
-        return lambda p: g.scale_about(p, 0.8, 0.8)
+        f = strength or 0.8
+        return lambda p: g.scale_about(p, f, f)
     if code == "N2":
         return lambda p: g.translate(p, 30.0, -20.0)
     if code == "N3":
-        return lambda p: g.translate(g.scale_about(p, 0.8, 0.8), 30.0, -20.0)
+        f = strength or 0.8
+        return lambda p: g.translate(g.scale_about(p, f, f), 30.0, -20.0)
     raise ValueError(code)
 
 

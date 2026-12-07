@@ -326,28 +326,41 @@ def to_template(m, name):
 PART_NAMES = {"S": {"King St|2": "Station Rd", "Oak Ave|2": "Lime Ave"}}
 
 
-# Streets split into two parts at a junction (both keep their name): S's
-# Elm St at High St, so the route stretch east of High St is a street part
-# of its own (it can swap names with Park Ave piece by piece).
-SPLIT_STREETS = {"S": {"Elm St": "High St|1"}}
+# Streets split into parts at junctions (all parts keep their name), so a
+# route stretch is a street part of its own and can swap names with a nearby
+# street piece by piece. S: Elm St at High St (the route stretch east of High
+# St). M: Main Rd (key Coonoor Rd) before its pieces 1 and 3 (its last two
+# route pieces before the route turns onto Church St). A value is a street
+# whose end marks the split, or a list of piece numbers that start a part.
+SPLIT_STREETS = {"S": {"Elm St": "High St|1"}, "M": {"Coonoor Rd": [1, 3]}}
 
 
-def split_street(tpl, key, at_key):
-    """key -> key|1, key|2 at the vertex it shares with street at_key's end."""
+def split_street(tpl, key, at):
+    """key -> key|1, key|2, ... at the vertex it shares with street at's end,
+    or (at a list) where its pieces at[0], at[1], ... start."""
     import make_sketch_set as ms
     coords = [tuple(p) for p in tpl["streets"][key]]
-    ends = {tuple(tpl["streets"][at_key][0]), tuple(tpl["streets"][at_key][-1])}
-    i = next(j for j, p in enumerate(coords[1:-1], 1) if p in ends)
     old = ms.split_at_junctions(tpl["streets"])
+    if isinstance(at, str):
+        cuts = {tuple(tpl["streets"][at][0]), tuple(tpl["streets"][at][-1])}
+    else:
+        cuts = {tuple(old[f"{key}#{n}"][0]) for n in at}
+    idx = [j for j, p in enumerate(coords[1:-1], 1) if p in cuts]
+    assert idx and (isinstance(at, str) or len(idx) == len(cuts)), (key, at)
+    bounds = [0] + idx + [len(coords) - 1]
+    parts = [f"{key}|{n + 1}" for n in range(len(bounds) - 1)]
     streets = {k: v for k, v in tpl["streets"].items() if k != key}
-    streets[key + "|1"], streets[key + "|2"] = coords[:i + 1], coords[i:]
+    for pk, a, b in zip(parts, bounds, bounds[1:]):
+        streets[pk] = coords[a:b + 1]
     new = ms.split_at_junctions(streets)
     by_ends = {(tuple(c[0]), tuple(c[-1])): pk for pk, c in new.items()}
     tpl["route"] = [by_ends[(tuple(old[pk][0]), tuple(old[pk][-1]))] for pk in tpl["route"]]
     tpl["streets"] = streets
     for field in ("street_names", "street_classes"):
         if key in tpl.get(field, {}):
-            tpl[field][key + "|1"] = tpl[field][key + "|2"] = tpl[field].pop(key)
+            v = tpl[field].pop(key)
+            for pk in parts:
+                tpl[field][pk] = v
 
 
 def chosen_templates():

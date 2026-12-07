@@ -1063,6 +1063,9 @@ def design(tpl, P, lv, rng, log):
             add("T1", f"{c}-L2", globs=L2[c])
     for c in ("G4", "G5", "G6"):
         add("T1", c, {c: 1})
+    # the heavy-only errors alone (answer key measured, as for the heavy tier)
+    for c in HEAVY_ONLY:
+        add("T1", c, {"_single": c})
     # T2 interaction
     for q in QA_TYPES + ["G4", "G5", "G6"]:
         add("T2", f"{q}x2", {q: 2})
@@ -1125,6 +1128,28 @@ def qa_score(tpl, cell):
 HEAVY_STEPS = [0.25, 0.5, 0.75, 1.0]       # share of the stack in each map
 
 
+def heavy_extra(tpl):
+    """Name swaps (SN, SR) and misplaced buildings (ML) that keep the
+    drawing rules, computed once per base map."""
+    if "_extra" not in tpl:
+        tpl["_extra"] = [i for i in list(gen_SN(tpl)) + list(gen_ML(tpl))
+                         if drawing_ok(tpl, build2(tpl, [i]))]
+    return tpl["_extra"]
+
+
+def _milder(code, s, f):
+    """A whole-map distortion f (0..1) of the way from no change to s."""
+    if code == "G1":
+        return None if s == 180 else round(s * f, 2)
+    if code == "G2":
+        return round(1 - (1 - s) * f, 4)
+    if code == "G3":
+        return round(s * f, 4)
+    if code in ("N1", "N3"):
+        return round(1 - (1 - (s or 0.8)) * f, 4)
+    return s
+
+
 def heavy_design(tpl, P, lv, rng, log):
     """T4 heavy distortion: QA errors of every type, plus swapped street
     names (SN) and misplaced buildings (ML), stacked in one map, in
@@ -1139,8 +1164,7 @@ def heavy_design(tpl, P, lv, rng, log):
     raw = P.get("_raw", {})
     # swapped street names and misplaced buildings: realistic mistakes that
     # reach the street and route relations the local errors barely touch
-    extra = [i for i in list(gen_SN(tpl)) + list(gen_ML(tpl))
-             if drawing_ok(tpl, build2(tpl, [i]))]
+    extra = heavy_extra(tpl)
     log(f"   heavy-only errors: {sum(i['code'] == 'SN' for i in extra)} name swaps, "
         f"{sum(i['code'] == 'SR' for i in extra)} route-street name swaps, "
         f"{sum(i['code'] == 'ML' for i in extra)} misplaced buildings")
@@ -1234,7 +1258,24 @@ def write(tpl, out, seed=7):
     for i, (tier, label, need, globs, exact) in enumerate(design(tpl, P, lv, rng, log)
                                                           + heavy_design(tpl, P, lv, rng, log)):
         name = f"{tpl['name']}_{tier}_{label}"
-        if "_heavy" in need:
+        if "_single" in need:
+            code = need["_single"]
+            cands = [i for i in heavy_extra(tpl) if i["code"] == code]
+            if not cands:
+                skipped.append({"sketch": name, "tier": tier, "need": json.dumps({code: 1}), "pool": "no valid instance"})
+                log(f"   skip {name}: no valid {code}")
+                continue
+            # own random stream, so the other maps keep their picks
+            insts = [random.Random(f"{tpl['name']}-{code}").choice(cands)]
+            intended = expected({code: 1}, globs)
+            cell = build2(tpl, insts, globs)
+            qa = changed(tpl, cell)
+            land, junc = gm_changed(tpl, cell)
+            cls = {(False, False): "none", (True, False): "QA", (False, True): "GMDA",
+                   (True, True): "both"}[(bool(qa), land or junc)]
+            # separable when it changes exactly what its type is meant to
+            group = "separable" if (cls, qa, land, junc) == intended else "interacting"
+        elif "_heavy" in need:
             insts = need["_heavy"]
             codes = {x["code"] for x in insts}
             intended = expected({c: 1 for c in codes}, globs)
@@ -1252,7 +1293,7 @@ def write(tpl, out, seed=7):
             cls, qa, land, junc = expected(need, globs)
             intended = (cls, qa, land, junc)
             group = "separable"
-        if group == "heavy":
+        if group == "heavy" or "_single" in need:
             pass
         elif exact:
             cell, insts = ms.build(tpl, [("N4", 0, None)]), []
@@ -1263,6 +1304,18 @@ def write(tpl, out, seed=7):
                 # pair can still interact (e.g. squash + shear turn an OPRA
                 # sector); then it joins the interacting group as measured
                 c0 = build2(tpl, [], globs)
+                for f in (0.75, 0.5):
+                    if drawing_ok(tpl, c0):
+                        break
+                    milder = [(c, _milder(c, s, f)) for c, s in globs]
+                    if any(s is None for _, s in milder):
+                        break
+                    c1 = build2(tpl, [], milder)
+                    if drawing_ok(tpl, c1):
+                        globs, c0 = milder, c1
+                        cls, qa, land, junc = expected(need, globs)
+                        intended = (cls, qa, land, junc)
+                        log(f"   {name}: milder whole-map distortion {globs}")
                 if not drawing_ok(tpl, c0):
                     skipped.append({"sketch": name, "tier": tier, "need": "{}",
                                     "pool": "breaks the drawing rules (road band / two-piece join)"})

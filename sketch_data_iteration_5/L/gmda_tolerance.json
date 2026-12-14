@@ -1,0 +1,10 @@
+{
+ "landmark": {
+  "default": 5e-05,
+  "RotBias": 0.0005
+ },
+ "junction": {
+  "default": 0.001,
+  "RotBias": 0.1
+ }
+}

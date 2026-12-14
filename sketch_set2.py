@@ -1089,20 +1089,48 @@ def design(tpl, P, lv, rng, log):
     for n in COUNTS:
         for q in QA_TYPES:
             add(f"T3-{n}", f"{q}x{n}", {q: n})
-        for gname, gl in (("none", []), ("L1", L1.get("G3", L1.get("G1", MISSING))),
-                          ("L2", L2.get("G1", L1.get("G1", MISSING)))):
+        for gname, gl in _mix_globs(L1, L2, MISSING):
             for rep in (1, 2):
-                # round-robin over the QA types, skipping a type once its
-                # instances are used up (a small map has few of some types)
-                need, k, order = {}, 0, QA_TYPES[rep % 6:] + QA_TYPES[:rep % 6]
-                while sum(need.values()) < n and any(need.get(q, 0) < cap[q] for q in order):
-                    q = order[k % 6]
-                    if need.get(q, 0) < cap[q]:
-                        need[q] = need.get(q, 0) + 1
-                    k += 1
-                if sum(need.values()) < n:
-                    need = {"MIX": n}               # not enough instances in all: skipped
-                add(f"T3-{n}", f"mix{n}-{gname}-r{rep}", need, gl)
+                add(f"T3-{n}", f"mix{n}-{gname}-r{rep}", _mix_need(n, rep, cap), gl)
+    return rows
+
+
+def _mix_globs(L1, L2, MISSING):
+    return (("none", []), ("L1", L1.get("G3", L1.get("G1", MISSING))),
+            ("L2", L2.get("G1", L1.get("G1", MISSING))))
+
+
+def _mix_need(n, rep, cap):
+    """n QA errors, round-robin over the QA types, skipping a type once its
+    instances are used up (a small map has few of some types)."""
+    need, k, order = {}, 0, QA_TYPES[rep % 6:] + QA_TYPES[:rep % 6]
+    while sum(need.values()) < n and any(need.get(q, 0) < cap[q] for q in order):
+        q = order[k % 6]
+        if need.get(q, 0) < cap[q]:
+            need[q] = need.get(q, 0) + 1
+        k += 1
+    return need if sum(need.values()) >= n else {"MIX": n}     # not enough in all: skipped
+
+
+def extra_design(tpl, P, lv, log):
+    """Maps added to reach ~500 (planned after all others, so the earlier
+    maps keep their picks): a second single-error map per type in another
+    place (-r2), a third version of the T3 mixes (r3), and a name swap or
+    misplaced building paired with a local GMDA error."""
+    rows = []
+    cap = {q: _buildable_count(tpl, P.get(q, [])) for q in QA_TYPES}
+    L1 = {c: [(c, lv[c][0])] for c in ("G1", "G2", "G3") if lv[c]}
+    L2 = {c: [(c, lv[c][1])] for c in ("G1", "G2", "G3") if len(lv[c]) > 1}
+    MISSING = [("MISSING", None)]
+    add = lambda tier, label, need=None, globs=(): rows.append((tier, label, need or {}, list(globs), False))
+    for c in QA_TYPES + ["G4", "G5", "G6"] + HEAVY_ONLY:
+        add("T1", f"{c}-r2", {"_again": c})
+    for n in COUNTS:
+        for gname, gl in _mix_globs(L1, L2, MISSING):
+            add(f"T3-{n}", f"mix{n}-{gname}-r3", _mix_need(n, 3, cap), gl)
+    for c in HEAVY_ONLY:
+        for g in ("G4", "G5", "G6"):
+            add("T2", f"{c}+{g}", {"_pair": c, "_with": g})
     return rows
 
 
@@ -1169,7 +1197,8 @@ def heavy_design(tpl, P, lv, rng, log):
         f"{sum(i['code'] == 'SR' for i in extra)} route-street name swaps, "
         f"{sum(i['code'] == 'ML' for i in extra)} misplaced buildings")
     ctrl_keys = set(tpl["_ctrl"]["streets"])
-    for rep, globs in ((1, []), (2, [(c, lv[c][0]) for c in ("G3", "G1") if lv.get(c)][:1])):
+    light = [(c, lv[c][0]) for c in ("G3", "G1") if lv.get(c)][:1]
+    for rep, globs in ((1, []), (2, light), (3, []), (4, light)):
         r = random.Random(100 + rep)
         good = [i for q in QA_TYPES for i in P.get(q, [])] + list(extra)
         ids = {id(i) for i in good}
@@ -1255,10 +1284,61 @@ def write(tpl, out, seed=7):
     ms.render(tpl, base, os.path.join(out, "basemap.png"), clean=True)
     json.dump(ms.base_feature_collection(tpl), open(os.path.join(out, "basemap.png.geojson"), "w"))
     alignment, rows, skipped = {}, [], []
-    for i, (tier, label, need, globs, exact) in enumerate(design(tpl, P, lv, rng, log)
-                                                          + heavy_design(tpl, P, lv, rng, log)):
+    plan = design(tpl, P, lv, rng, log) + heavy_design(tpl, P, lv, rng, log)
+    n_first = len(plan)
+    plan += extra_design(tpl, P, lv, log)
+    picked = {}                     # map name -> its instances
+
+    def measured(insts, globs, intended):
+        """Answer key measured on the map; separable when it changes exactly
+        what its error types are meant to."""
+        cell = build2(tpl, insts, globs)
+        qa = changed(tpl, cell)
+        land, junc = gm_changed(tpl, cell)
+        cls = {(False, False): "none", (True, False): "QA", (False, True): "GMDA",
+               (True, True): "both"}[(bool(qa), land or junc)]
+        return cell, cls, qa, land, junc, "separable" if (cls, qa, land, junc) == intended else "interacting"
+    for i, (tier, label, need, globs, exact) in enumerate(plan):
         name = f"{tpl['name']}_{tier}_{label}"
-        if "_single" in need:
+        if i == n_first:
+            rng = random.Random(seed + 1)       # the added maps: own stream
+        if "_again" in need:
+            # the same error type as the T1 map, somewhere else on the map
+            code = need["_again"]
+            first = picked.get(f"{tpl['name']}_T1_{code}", [])
+            foot = set().union(*[_footprint(x) for x in first]) if first else set()
+            intended = expected({code: 1}, globs)
+            if code in HEAVY_ONLY:
+                cands = [x for x in heavy_extra(tpl) if x["code"] == code and not (_footprint(x) & foot)]
+                insts = [random.Random(f"{tpl['name']}-{code}-2").choice(cands)] if cands else None
+            else:
+                alt = {code: [x for x in P.get(code, []) if not (_footprint(x) & foot)]}
+                insts = _combine(tpl, [], globs, intended[1], rng, alt, {code: 1})
+            if not first or not insts:
+                skipped.append({"sketch": name, "tier": tier, "need": json.dumps({code: 1}),
+                                "pool": "no second valid instance"})
+                log(f"   skip {name}: no second valid {code}")
+                continue
+            if code in HEAVY_ONLY:
+                cell, cls, qa, land, junc, group = measured(insts, globs, intended)
+            else:
+                cls, qa, land, junc = intended
+                group = "separable"
+                cell = build2(tpl, insts, globs)
+        elif "_pair" in need:
+            # the T1 name swap / misplaced building plus a local GMDA error
+            code, g = need["_pair"], need["_with"]
+            first = picked.get(f"{tpl['name']}_T1_{code}")
+            got = _combine(tpl, first, globs, None, rng, P, {g: 1}, tries=30, interacting=True) if first else None
+            if got is None:
+                skipped.append({"sketch": name, "tier": tier, "need": json.dumps({code: 1, g: 1}),
+                                "pool": "no valid combination"})
+                log(f"   skip {name}: no valid {code} + {g}")
+                continue
+            insts = got[0]
+            intended = expected({code: 1, g: 1}, globs)
+            cell, cls, qa, land, junc, group = measured(insts, globs, intended)
+        elif "_single" in need:
             code = need["_single"]
             cands = [i for i in heavy_extra(tpl) if i["code"] == code]
             if not cands:
@@ -1268,13 +1348,7 @@ def write(tpl, out, seed=7):
             # own random stream, so the other maps keep their picks
             insts = [random.Random(f"{tpl['name']}-{code}").choice(cands)]
             intended = expected({code: 1}, globs)
-            cell = build2(tpl, insts, globs)
-            qa = changed(tpl, cell)
-            land, junc = gm_changed(tpl, cell)
-            cls = {(False, False): "none", (True, False): "QA", (False, True): "GMDA",
-                   (True, True): "both"}[(bool(qa), land or junc)]
-            # separable when it changes exactly what its type is meant to
-            group = "separable" if (cls, qa, land, junc) == intended else "interacting"
+            cell, cls, qa, land, junc, group = measured(insts, globs, intended)
         elif "_heavy" in need:
             insts = need["_heavy"]
             codes = {x["code"] for x in insts}
@@ -1293,7 +1367,7 @@ def write(tpl, out, seed=7):
             cls, qa, land, junc = expected(need, globs)
             intended = (cls, qa, land, junc)
             group = "separable"
-        if group == "heavy" or "_single" in need:
+        if group == "heavy" or {"_single", "_again", "_pair"} & set(need):
             pass
         elif exact:
             cell, insts = ms.build(tpl, [("N4", 0, None)]), []
@@ -1350,6 +1424,7 @@ def write(tpl, out, seed=7):
         fc, al = ms.sketch_feature_collection(tpl, cell)
         json.dump(fc, open(os.path.join(out, name + ".png.geojson"), "w"))
         alignment[name + ".png"] = al
+        picked[name] = list(insts)
         counts = {}
         for inst in insts:
             counts[inst["code"]] = counts.get(inst["code"], 0) + 1

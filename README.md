@@ -7,7 +7,7 @@ SketchMapia's measures (QA and GMDA) pick up the errors they should, and
 only those.
 
 There are three base maps: S (small), M (medium) and L (large). Each gets
-about 130 sketch maps.
+about 170 sketch maps, 510 in all.
 
 ## What you need
 
@@ -60,7 +60,7 @@ python annotate_sketch_set.py
 
 These output folders are not in git; the scripts make them again. The
 dataset as it is handed on (sketch maps, highlighted copies and its own
-README for readers) is in `sketch_data_iteration_3/`.
+README for readers) is in `sketch_data_iteration_5/`.
 
 ## The errors
 
@@ -100,17 +100,20 @@ N3 scale and move the whole map, N4 is an exact copy of the base map.
 
 ## The tiers
 
-- **T1, one error:** each error type alone.
-- **T2, two errors:** two of the same type, and pairs of types (QA + QA,
-  GMDA + GMDA, QA + GMDA).
+- **T1, one error:** each error type alone. Most types have a second map
+  with the error in another place (`-r2`), so each result rests on more
+  than one example.
+- **T2, two errors:** two of the same type, pairs of types (QA + QA,
+  GMDA + GMDA, QA + GMDA), and a name swap or misplaced building (SN, SR,
+  ML) with a local GMDA error (G4, G5, G6).
 - **T3, counts:** 2, 4, 8 and 16 errors, of one QA type or all QA types
-  mixed, with no, light or strong whole-map distortion. A base map often has
-  too few places for 8 or 16 errors of one type; those maps are skipped and
-  listed in `skipped.csv`.
+  mixed, with no, light or strong whole-map distortion; three versions of
+  each mix (r1 to r3). A base map often has too few places for 8 or 16
+  errors of one type; those maps are skipped and listed in `skipped.csv`.
 - **T4, heavy:** as many errors as fit on the map, of all types, at 25, 50,
   75 and 100 % of that number (h25 to h100). Each map has the errors of the
-  one before plus more. Two versions (r1, r2) with different errors; r2
-  also has a light whole-map distortion.
+  one before plus more. Four versions (r1 to r4) with different errors; r2
+  and r4 also have a light whole-map distortion.
 
 Every map follows the same drawing rules: streets keep a clear gap to other
 streets, buildings and their own ends, so that the validation service
